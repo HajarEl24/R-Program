@@ -1,0 +1,78 @@
+library(meta)
+
+# 1. DATA PREPARATION
+path <- "APACHE_II_ESKD.csv"
+d <- read.csv(path, stringsAsFactors = FALSE, check.names = FALSE)
+names(d) <- tolower(gsub("\\s+", "_", trimws(names(d))))
+
+# Helper for numeric cleaning
+to_num <- function(x) suppressWarnings(as.numeric(gsub(",", ".", gsub("\\s+", "", as.character(x)))))
+
+# Mapping essential columns
+d$AUC     <- to_num(d[[intersect(c("auc","auroc","c_stat"), names(d))[1]]])
+d$LCI     <- to_num(d[[intersect(c("ci_l","lcl","lower"), names(d))[1]]])
+d$UCI     <- to_num(d[[intersect(c("ci_u","ucl","upper"), names(d))[1]]])
+d$studylab <- if("study" %in% names(d)) paste(d$study, d$year, sep = ", ") else paste("Study", 1:nrow(d))
+
+# 2. TRANSFORMATIONS (Logit scale for pooling)
+
+# Logit transformation of AUC and its SE (Delta method)
+eps <- 1e-6
+d$AUC_adj    <- pmin(pmax(d$AUC, eps), 1 - eps)
+d$TE_logit   <- qlogis(d$AUC_adj)
+d$seTE_logit <- d$SE / (d$AUC_adj * (1 - d$AUC_adj))
+
+# 3. META-ANALYSIS
+# Settings for classic REML random-effects pooling
+settings.meta(hakn = FALSE, method.random.ci = "classic")
+
+m <- metagen(
+  TE          = TE_logit,
+  seTE        = seTE_logit,
+  studlab     = studylab,
+  data        = d,
+  sm          = "logit",
+  method.tau  = "REML",
+  comb.fixed  = FALSE,
+  comb.random = TRUE
+)
+
+# Prepare display columns for the forest table
+d$auc_orig <- d$AUC
+d$ci_auc   <- sprintf("[%.2f; %.2f]", d$LCI, d$UCI)
+m$data     <- d  # Ensure custom columns are available to forest()
+
+# 4. FOREST PLOT
+# Format
+tiff("APACHE_II_ESKD_forest_final.tiff", width = 2600, height = 1000, res = 300)
+
+#Plot
+forest(
+  m,
+  main          = "APACHE II: AUROC Meta-analysis",
+  xlab          = "AUROC",
+  # Use logit limits to center plot; 
+  xlim          = c(qlogis(0.4), qlogis(0.98)),
+  backtransf    = TRUE,         # Converts x-axis to 0-1 scale
+  transf        = plogis,       # Converts summary row text to 0-1 scale
+  
+  # Column Selection
+  leftcols      = c("studylab", "n", "population", "score"),
+  leftlabs      = c("Study", "N", "Population", "Scoring System"),
+  rightcols     = c("auc_orig", "ci_auc"),
+  rightlabs     = c("AUROC", "95% CI"),
+  
+  # Aesthetics
+  digits        = 2,
+  ff.random     = 2,            # Bolds the pooled summary line
+  prediction    = TRUE,         # Displays Prediction Interval line
+  ref           = qlogis(0.5),  # Reference line at 0.5
+  col.diamond   = "black",
+  col.predict   = "red",
+  squaresize    = 0.5,
+  fontsize      = 8,
+  print.I2      = TRUE,
+  print.tau2    = TRUE
+)
+
+dev.off()
